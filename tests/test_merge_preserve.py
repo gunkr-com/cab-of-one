@@ -250,6 +250,20 @@ class SettingsPreservationTests(MergeTestCase):
         self.assertNotIn("Stop", second.manifest.settings.hook_groups)
         self.assertEqual(second.manifest.settings.containers, ())
 
+    def test_reapply_withdraws_obsolete_write_rules_and_keeps_edit_rules(self) -> None:
+        # Older bundles also wrote Write(path) rules; current ones write only Edit(path).
+        first = plan(make_bundle(), self.existing)
+        tree = applied(self.existing, first)
+        ours = copy.deepcopy(OURS)
+        ours["permissions"]["deny"] = ["Edit(.claude/**)", "Bash(cab approve:*)"]
+        second = plan(make_bundle({SETTINGS: json.dumps(ours).encode()}), tree, first.manifest)
+        self.assert_clean(second)
+        deny = json.loads(by_path(second)[SETTINGS].data)["permissions"]["deny"]
+        self.assertEqual(deny, USER["permissions"]["deny"] + ours["permissions"]["deny"])
+        self.assertEqual(
+            second.manifest.settings.lists["permissions.deny"], tuple(ours["permissions"]["deny"])
+        )
+
 
 class IdempotenceTests(MergeTestCase):
     """G2: same bundle, same manifest -> nothing to do, manifest unchanged."""

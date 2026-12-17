@@ -251,6 +251,23 @@ class E7Tests(Fixture):
         report = self.audit(policy=listed)
         self.assertEqual((report.with_admin_writes, report.findings), (0, ()))
 
+    def test_harness_agent_launch_matches_the_guard(self) -> None:
+        ordinary = {"description": "Impact", "prompt": "CHG-0001",
+                    "subagent_type": "impact-analyst", "run_in_background": True}  # fmt: skip
+        s = sid(12)
+        self.transcript(s, [call_record(s, str(self.scratch), "toolu_l1", "Agent",
+                                        ordinary, NOW - HOUR)])  # fmt: skip
+        report = self.audit()
+        self.assertEqual((report.with_admin_writes, report.findings), (0, ()))
+        s = sid(13)
+        isolated = dict(ordinary, isolation="worktree")
+        self.transcript(s, [call_record(s, str(self.scratch), "toolu_l2", "Agent",
+                                        isolated, NOW - HOUR)])  # fmt: skip
+        report = self.audit()
+        finding = next(f for f in report.findings if f.session_id == s)
+        self.assertEqual(finding.write_codes, {"write_unlisted_tool": 1})
+        self.assertEqual(finding.tools, {"Agent": 1})
+
     def test_reports_never_contain_commands_inputs_or_secrets(self) -> None:
         s = sid(11)
         command = f"{WRITE} --password {SECRET}"

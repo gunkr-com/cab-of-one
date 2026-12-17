@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from cab_of_one.runtime import fsutil, guard, ledger, schema  # noqa: E402
+from cab_of_one.runtime import state as state_mod  # noqa: E402
 from cab_of_one.runtime.schema import Invalid  # noqa: E402
 from cab_of_one.runtime.state import (  # noqa: E402
     CloseResult,
@@ -623,6 +624,164 @@ class CloseTests(A5Case):
         self.assertEqual((result.state, result.reason, result.seq),
                          ("closed", "already_closed", doc["seq"]))  # fmt: skip
         self.assert_inactive("closed")
+
+
+class CloseRecordTests(A5Case):
+    """A successful close keeps an accurate close record block in record.md."""
+
+    RECORD = f"{CHANGE_DIR}/record.md"
+
+    def verified_normal(self, author: bytes | None) -> None:
+        """A normal change with conditions acknowledged, one PASS write, ready to close."""
+        p = self.p
+        p.prepare("normal", targets=("users/u-1007",), review="PASS_WITH_CONDITIONS", ack=True)
+        self.write(set_department("u-1007"), verdict="PASS")
+        if author is not None:
+            p.write(self.RECORD, author)
+
+    def closed_normal(self, author: bytes | None) -> Any:
+        self.verified_normal(author)
+        return self.p.close()
+
+    def block(self) -> str:
+        text = self.p.read(self.RECORD).decode("utf-8")
+        begin, end = state_mod.RECORD_BEGIN.decode(), state_mod.RECORD_END.decode()
+        self.assertEqual((text.count(begin), text.count(end)), (1, 1))
+        return text[text.index(begin) : text.index(end)]
+
+    def test_close_appends_the_block_and_keeps_author_notes(self) -> None:
+        author = b"# CHG-0001 Contoso fixture\n## Lesson\nCheck the department first.\n"
+        result = self.closed_normal(author)
+        self.assertEqual((result.state, result.reason), ("closed", "all_pass"))
+        self.assertEqual(result.record, "written")
+        data = self.p.read(self.RECORD)
+        self.assertTrue(data.startswith(author + b"\n"))
+        block = self.block()
+        doc = self.p.change_doc()
+        self.assertIn(f"state sequence {doc['seq']}", block)
+        self.assertIn(f"`{self.p.plan_hash}`", block)
+        self.assertIn("`PASS_WITH_CONDITIONS`; conditions acknowledged by a person", block)
+        self.assertIn("`contoso-approver`", block)
+        self.assertIn("| 1 | `users/u-1007` | PASS |", block)
+        self.assertIn("no ledger hash chain", block)
+        for project in {str(self.p.project), os.path.realpath(self.p.project)}:
+            self.assertNotIn(project, block)  # the approval's project path is not copied
+
+    def test_missing_record_is_created(self) -> None:
+        result = self.closed_normal(None)
+        self.assertEqual(result.record, "written")
+        self.assertTrue(self.p.read(self.RECORD).startswith(b"# CHG-0001\n\n<!-- cab-of-one"))
+
+    def test_old_block_is_replaced_in_place(self) -> None:
+        stale = state_mod.RECORD_BEGIN + b"\nstale: UNMEASURED\n" + state_mod.RECORD_END + b"\n"
+        result = self.closed_normal(b"# notes\n" + stale + b"## Lesson\nkept\n")
+        self.assertEqual(result.record, "written")
+        data = self.p.read(self.RECORD)
+        self.assertNotIn(b"stale: UNMEASURED", data)
+        self.assertTrue(data.startswith(b"# notes\n<!-- cab-of-one"))
+        self.assertTrue(data.endswith(b"-->\n## Lesson\nkept\n"))
+
+    def test_broken_markers_keep_the_pointer_and_a_retry_finishes(self) -> None:
+        p = self.p
+        broken = b"# notes\n" + state_mod.RECORD_BEGIN + b"\nno end marker\n"
+        with self.assertRaises(NotAllowed) as caught:
+            self.closed_normal(broken)
+        self.assertEqual(caught.exception.code, "record_invalid")
+        self.assertEqual(p.read(self.RECORD), broken)  # author text untouched
+        self.assertEqual(p.store().load().active, CHANGE_ID)
+        self.assertEqual(p.change_doc()["state"], "closed")
+        self.assertDenied(p.decide(p.bash(set_department("u-1007"))), "execution_ended")
+        p.write(self.RECORD, b"# notes\n")
+        result = p.close()
+        self.assertEqual((result.state, result.reason, result.record),
+                         ("closed", "already_closed", "written"))  # fmt: skip
+        self.assertIsNone(p.store().load().active)
+        self.block()
+
+    def test_tampered_approver_with_the_same_nonce_is_not_shown(self) -> None:
+        p = self.p
+        self.verified_normal(b"# notes\n")
+        path = p.folder / "approval.json"
+        approval = json.loads(path.read_bytes())
+        approval["approver"]["os_user"] = "contoso-intruder"  # nonce, plan and review kept
+        path.write_bytes(schema.canonical_bytes(approval))
+        result = p.close()
+        self.assertEqual((result.state, result.record), ("closed", "written"))  # never blocks
+        block = self.block()
+        self.assertIn("- Approval: not confirmed:", block)
+        self.assertNotIn("contoso-intruder", block)
+        self.assertNotIn("contoso-approver", block)
+
+    def test_approval_that_expired_after_the_writes_is_still_shown(self) -> None:
+        p = self.p
+        self.verified_normal(None)
+        p.clock.advance(TTL_HOURS * 3600 + 60)
+        self.assertEqual(p.close().state, "closed")
+        self.assertIn("- Approval: `contoso-approver` at ", self.block())
+
+    def test_inline_marker_next_to_an_exact_pair_is_refused(self) -> None:
+        p = self.p
+        pair = state_mod.RECORD_BEGIN + b"\nold\n" + state_mod.RECORD_END + b"\n"
+        text = b"# notes\nquoted " + state_mod.RECORD_END + b" inline\n" + pair
+        with self.assertRaises(NotAllowed) as caught:
+            self.closed_normal(text)
+        self.assertEqual(caught.exception.code, "record_invalid")
+        self.assertEqual(p.read(self.RECORD), text)
+
+    def test_long_result_tables_are_bounded_and_point_to_verify_json(self) -> None:
+        with mock.patch.object(state_mod, "MAX_RECORD_ROWS", 0):
+            self.assertEqual(self.closed_normal(None).record, "written")
+        block = self.block()
+        self.assertNotIn("| 1 | `users/u-1007` |", block)
+        self.assertIn("1 more target results are not listed here (1 PASS)", block)
+        self.assertIn("`verify.json` in this folder holds every result", block)
+
+    def test_failed_pointer_write_retry_is_idempotent(self) -> None:
+        p = self.p
+        self.verified_normal(b"# notes\n")
+        with mock.patch.object(fsutil, "atomic_write", failing_write(ACTIVE_FILE)):
+            with self.assertRaises(OSError):
+                p.close()  # only the pointer write after the record write fails
+        self.assertEqual(p.store().load().active, CHANGE_ID)
+        self.assertEqual(p.change_doc()["state"], "closed")
+        first = p.read(self.RECORD)
+        self.assertTrue(first.startswith(b"# notes\n\n<!-- cab-of-one"))
+        result = p.close()
+        self.assertEqual((result.reason, result.record), ("already_closed", "unchanged"))
+        self.assertEqual(p.read(self.RECORD), first)
+
+    def test_linked_record_is_refused_without_writing(self) -> None:
+        p = self.p
+        outside = p.project / "outside.md"
+        outside.write_bytes(b"outside\n")
+        p.prepare("standard", targets=("users/u-1007",))
+        self.write(set_department("u-1007"), verdict="PASS")
+        os.symlink(outside, p.path(self.RECORD))
+        with self.assertRaises(NotAllowed) as caught:
+            p.close()
+        self.assertEqual(caught.exception.code, "record_unsafe")
+        self.assertEqual(outside.read_bytes(), b"outside\n")
+        self.assertEqual(p.store().load().active, CHANGE_ID)
+
+    def test_standard_close_needs_no_review_or_approval_lines(self) -> None:
+        p = self.p
+        p.prepare("standard", targets=("users/u-1007",))
+        self.write(set_department("u-1007"), verdict="PASS")
+        self.assertEqual(p.close().record, "written")
+        block = self.block()
+        self.assertIn("- Review: not required (standard change)", block)
+        self.assertIn("- Approval: not required (standard change)", block)
+
+    def test_unmeasured_and_failed_closes_write_no_record(self) -> None:
+        for verdict, state in (("UNMEASURED", "open-unverified"), ("FAIL", "failed")):
+            with self.subTest(verdict=verdict):
+                self.p = Project(self)
+                p = self.p
+                p.prepare("standard", targets=("users/u-1007",))
+                self.write(set_department("u-1007"), verdict=verdict)
+                result = p.close()
+                self.assertEqual((result.state, result.record), (state, None))
+                self.assertFalse(p.path(self.RECORD).exists())
 
 
 class KnownTargetStepTests(A5Case):

@@ -290,7 +290,9 @@ class ContentTests(Case):
         self.assertEqual(deny[: len(render.FLOOR_DENY)], list(render.FLOOR_DENY))
         self.assertIn("Read(./secrets/**)", deny)
         self.assertIn("Bash(cab approve:*)", deny)
-        self.assertIn("Write(./changes/*/review.json)", deny)
+        self.assertIn("Edit(./changes/*/review.json)", deny)
+        # Claude Code reports Write(path) rules as never matching; Edit(path) covers Write.
+        self.assertEqual([r for r in deny if r.startswith("Write(")], [])
         self.assertNotIn("disableBypassPermissionsMode", doc["permissions"])
         self.assertNotIn("allow", doc["permissions"])
         expected_events = {event for event, *_ in render.HOOKS}

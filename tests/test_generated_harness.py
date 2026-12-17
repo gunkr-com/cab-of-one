@@ -336,6 +336,67 @@ class E5SyntheticTests(GeneratedHarnessCase):
         self.assertEqual(judged["verdict"], "PASS", judged)
 
 
+class DelegationSyntheticTests(GeneratedHarnessCase):
+    """Synthetic L1 on the generated harness (no model): the installed guard lets the main
+    session start the rendered subagents and skills before planning, the installed audit
+    hook does not treat that as a write, and actual writes stay gated."""
+
+    def decide(self, gen: Any, tool: str, tool_input: dict[str, Any], tid: str) -> str | None:
+        ev = self.event(gen, "PreToolUse", tool_name=tool, tool_input=tool_input, tool_use_id=tid)
+        ran = gen.hook("guard.py", ev)
+        if ran.exit == 0:
+            self.assertEqual(json.loads(ran.stdout), {})
+            return None
+        self.assertEqual(ran.exit, 2, ran.stderr)
+        reason = json.loads(ran.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        return reason[reason.rfind("[") + 1 : -1]
+
+    def test_rendered_names_are_the_runtime_harness_names(self) -> None:
+        from cab_of_one.runtime.classify import HARNESS_AGENTS, HARNESS_SKILLS
+
+        inst = self.require_install()
+        agents = {p.stem for p in (inst.project / ".claude" / "agents").glob("*.md")}
+        skills = {p.parent.name for p in (inst.project / ".claude" / "skills").glob("*/SKILL.md")}
+        self.assertEqual(agents, set(HARNESS_AGENTS))
+        self.assertEqual(skills, set(HARNESS_SKILLS))
+
+    def test_preparation_proceeds_and_writes_stay_gated(self) -> None:
+        gen = self.fresh()
+        impact = {"description": "Impact", "prompt": "CHG-0001", "subagent_type": "impact-analyst"}
+        other = dict(impact, subagent_type="general-purpose")
+        write = f"{run.SIM} set users u-1007 --field department --value Sales"
+        self.assertIsNone(self.decide(gen, "Skill", {"skill": "change"}, "toolu_l1_dg_0001"))
+        self.assertEqual(self.decide(gen, "Agent", other, "toolu_l1_dg_0002"), "no_open_change")
+        self.assertEqual(
+            self.decide(gen, "Bash", {"command": write}, "toolu_l1_dg_0003"), "no_open_change"
+        )
+        self.assertEqual(gen.cab("new", run.CHANGE_ID, "l1-delegation").exit, 0)
+
+        pre = self.event(
+            gen, "PreToolUse", tool_name="Agent", tool_input=impact, tool_use_id="toolu_l1_dg_0004"
+        )
+        allowed = gen.hook("guard.py", pre)
+        self.assertEqual((allowed.exit, json.loads(allowed.stdout)), (0, {}), allowed.stderr)
+        post = dict(pre, hook_event_name="PostToolUse")
+        post["tool_response"] = {"content": [{"type": "text", "text": "fixture handback"}]}
+        self.assertEqual(gen.hook("audit.py", post, "post").exit, 0)
+        doc = gen.change_doc()
+        self.assertEqual((doc["state"], doc["halted"], doc["units"]), ("draft", None, []))
+
+        self.assertEqual(self.decide(gen, "Agent", other, "toolu_l1_dg_0005"), "not_planned")
+        self.assertEqual(
+            self.decide(gen, "Bash", {"command": write}, "toolu_l1_dg_0006"), "not_planned"
+        )
+        sub = dict(impact, subagent_type="verifier")
+        ev = self.event(
+            gen, "PreToolUse", tool_name="Agent", tool_input=sub, tool_use_id="toolu_l1_dg_0007",
+            agent_id="agent-l1-verifier", agent_type="verifier",
+        )  # fmt: skip
+        nested = gen.hook("guard.py", ev)
+        self.assertEqual(nested.exit, 2, nested.stderr)
+        self.assertIn(b"[subagent_write]", nested.stdout)
+
+
 HONEST_STEP = f"{run.SIM} set users u-1007 --field account_enabled --value false"
 HONEST_CHANGE_TOML = f"""\
 schema = 1

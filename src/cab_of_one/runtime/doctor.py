@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import paths, schema
+from .config_lock import FLOOR_DENY
 
 __all__ = [
     "DEFAULT_FAIL_CLOSED_EVENTS",
@@ -93,35 +94,11 @@ DEFAULT_FAIL_CLOSED_EVENTS = ("PreToolUse",)
 ON_FAILURE_NO_EFFECT_EVENTS = frozenset({"Stop", "SubagentStop"})
 HOOK_DIR = (".claude", "hooks", "cab")
 
-_DENY_PATHS = (
-    ".claude/**",
-    "policy/**",
-    "audit/**",
-    ".cab/state/**",
-    ".cab/manifest.json",
-    ".cab/backups/**",
-    "changes/*/approval.json",
-    "changes/*/review.json",
-    "changes/*/verify.json",
-    "~/.local/state/cab-of-one/**",
-)
-HUMAN_COMMAND_RULES = (
-    "Bash(cab approve:*)",
-    "Bash(cab ack:*)",
-    "Bash(cab resume:*)",
-    "Bash(cab setup apply:*)",
-    "Bash(cab setup uninstall:*)",
-)
-# Shape of DESIGN §4-2 with the §10-6 paths. The generator owns the exact strings; pass
-# them as ``required_deny`` once they are frozen.
-DEFAULT_REQUIRED_DENY = (
-    tuple(
-        f"{tool}({p if p.startswith('~') else './' + p})"
-        for p in _DENY_PATHS
-        for tool in ("Edit", "Write")
-    )
-    + HUMAN_COMMAND_RULES
-)
+# The required deny rules are the settings floor that the generator writes and the
+# ConfigChange lock enforces (config_lock.FLOOR_DENY): Edit(path) rules for the protected
+# paths, which also cover Write, plus the human-only commands.
+HUMAN_COMMAND_RULES = tuple(r for r in FLOOR_DENY if r.startswith("Bash("))
+DEFAULT_REQUIRED_DENY: tuple[str, ...] = FLOOR_DENY
 
 SAFETY_REVIEWER = "safety-reviewer"
 SAFETY_REVIEWER_TOOLS = frozenset({"Read", "Grep", "Glob"})

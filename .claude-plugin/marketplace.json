@@ -6,6 +6,7 @@
   "plugins": [
     {
       "name": "cab-of-one",
+      "version": "0.1.0-dev.1",
       "source": "./",
       "description": "Interview-led generator for change control in IT operations projects."
     }

@@ -22,7 +22,8 @@ For every target in `targets.csv`, or for every candidate target if the list is 
 
 ## How you may read
 
-- Use the probes in the `readonly-probes` skill and its per-system reference files.
+- Read the probe rules with the Read tool: `.claude/skills/readonly-probes/SKILL.md` and the per-system reference files in that folder. Do not call the Skill or Agent tool. The guard refuses both for subagents.
+- In the fictional Contoso demo, read the simulated tenant only through the project script, for example `python3 simtenant/simtenant.py --state tenant/contoso.json get users u-1042` (or `list users`). A bare `simtenant` command is not a trusted read and the guard refuses it.
 - Bash is limited by the project guard, not by trust. It allows only commands that classify as reads and an allow list of read-only programs (such as `cat`, `grep`, `jq`). It denies any administrative write, any file write and any `cab` command made by a subagent.
 - If the guard denies a command, it is not a probe. Do not reword it to get it past the guard. Report what you could not observe.
 - Never put secrets, tokens or passwords on a command line.

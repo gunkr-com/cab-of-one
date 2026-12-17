@@ -28,18 +28,30 @@ has_dependents = false              # Q2: does anyone or anything depend on thes
 targets_enumerated = true           # Q3: are the targets an explicit list of immutable IDs?
 
 [scope]
-tenant = "simtenant/contoso.json"   # the exact tenant state scope every write must use
+tenant = "tenant/contoso.json"      # the exact tenant state scope every write must use
 
 [[steps]]
 id = "s1"
 targets = ["users/u-1042"]
-command = "simtenant --state simtenant/contoso.json set users u-1042 --field account_enabled --value false"
+command = "python3 simtenant/simtenant.py --state tenant/contoso.json set users u-1042 --field account_enabled --value false"
 description = "Block sign-in for u-1042."
-probe = "simtenant --state simtenant/contoso.json get users u-1042  -> account_enabled is false"
-rollback = "simtenant --state simtenant/contoso.json set users u-1042 --field account_enabled --value true"
+probe = "python3 simtenant/simtenant.py --state tenant/contoso.json get users u-1042 -> account_enabled is false"
+rollback = "python3 simtenant/simtenant.py --state tenant/contoso.json set users u-1042 --field account_enabled --value true"
+
+[[verify]]                          # exactly one per target in targets.csv
+target = "users/u-1042"
+argv = ["python3", "simtenant/simtenant.py", "--state", "tenant/contoso.json", "get", "users", "u-1042"]
+expect = "active"                   # active | soft_deleted | absent
+
+[[verify.check]]                    # active needs 1-16 checks; absent allows none
+pointer = "/object/account_enabled" # JSON pointer from the root of the get response
+op = "eq"                           # eq | ne | contains | not_contains
+value_json = "false"                # the expected value as JSON text
 ```
 
 The example uses the fictional Contoso demo tenant. Field values are illustrative.
+
+**Simulator commands.** In the Contoso demo the policy trusts the simulator only as the project script `simtenant/simtenant.py`, run as `python3 simtenant/simtenant.py --state <state file> ...`. A bare `simtenant` command is not trusted: the guard treats it as an unknown write and the verify runner cannot use it. The `--state` path in every step and probe is exactly `[scope].tenant`: a plain file inside the project, never under `.claude/`, `policy/`, `audit/` or `.cab/`. The demo fixtures use `tenant/contoso.json`. Do not invent another path. If the main session has not named the state file, ask for it.
 
 Rules:
 
@@ -51,10 +63,19 @@ Rules:
 - **Order steps preserve-before-destroy:** export or snapshot first, grant new access before removing old, register new methods before disabling old ones.
 - **No extra steps.** Put in nothing that the intake purpose does not ask for.
 
+## [[verify]] probes
+
+`cab plan check` refuses the plan unless every target in `targets.csv` has exactly one `[[verify]]` table, and no other target has one. The snapshot before the first write and `cab verify` after it both run these probes, so they decide whether the change can ever close as verified.
+
+- `target` is one line of `targets.csv`. `argv` is a list of literal strings: `python3`, `simtenant/simtenant.py`, `--state`, the `[scope].tenant` path, `get`, then that target's kind and ID. Only this form is measured today. Any other probe (another target, scope or verb, a bare `simtenant`, PowerShell, Azure CLI or Graph) is refused by `cab plan check` or recorded as UNMEASURED, and then the snapshot refuses every write.
+- `expect` is the state you plan to leave: `active` (the object exists) needs 1 to 16 `[[verify.check]]` tables, `soft_deleted` allows 0 to 16, and `absent` allows none.
+- Each check has `pointer` (a JSON pointer from the root of the `get` response, such as `/object/department`), `op` (`eq`, `ne`, `contains` or `not_contains`) and `value_json` (the expected value written as JSON text, at most 1 KiB: `"false"` for the boolean, `'"Sales"'` for the string `Sales`).
+- Check the field the change sets, with the value from the intake's success criteria. An exit code or a success message is never a check.
+
 ## plan.md
 
 Short and for a person: purpose (from the intake), target list summary with counts, steps in order, how each step is verified, rollback and its time limit, risks from `impact.md`, and what stays UNMEASURED and why.
 
 ## After you write
 
-Any edit to `change.toml`, `plan.md` or `targets.csv` changes the plan hash. After `cab plan check` has run, an edit invalidates the check, the review, any acknowledgement, the approval and the snapshot. Tell the main session which files you changed so it reruns `cab plan check`.
+Any edit to `change.toml`, `plan.md` or `targets.csv` changes the plan hash. After `cab plan check CHG-NNNN` has run, an edit invalidates the check, the review, any acknowledgement, the approval and the snapshot. Tell the main session which files you changed so it reruns `cab plan check CHG-NNNN`.

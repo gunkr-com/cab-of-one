@@ -174,6 +174,45 @@ class CloseResult:
     seq: int
     state: str
     reason: str
+    record: str | None = None  # closed only: "written" or "unchanged" (record.md block)
+
+
+# The close record block that a successful ``close`` keeps in ``record.md``. Everything
+# between the two marker lines is rewritten from the committed state and evidence; text
+# outside them (the recorder's or a person's notes) is never changed.
+RECORD_NAME = "record.md"
+RECORD_BEGIN = (
+    b"<!-- cab-of-one close record: begin (written by cab close; edits here are replaced) -->"
+)
+RECORD_END = b"<!-- cab-of-one close record: end -->"
+MAX_RECORD_BYTES = 1024 * 1024
+MAX_RECORD_ROWS = 500  # result rows listed in the block; the rest are counted (verify.json)
+
+
+def _record_text(value: Any, limit: int = 128) -> str:
+    """One short, inert Markdown-inline value: printable, no backticks or pipes."""
+    text = value if isinstance(value, str) else ""
+    text = "".join(c if c.isprintable() and c not in "`|<>" else "?" for c in text[:limit])
+    return text or "?"
+
+
+def _splice_record(existing: bytes | None, block: bytes, change_id: str) -> bytes:
+    """``record.md`` with ``block`` in place. Raises ``NotAllowed("record_invalid")`` when
+    the markers are unpaired, repeated, out of order or appear anywhere other than as a
+    whole line (also next to an otherwise exact pair): nothing is guessed or dropped."""
+    if existing is None:
+        return f"# {change_id}\n\n".encode("ascii") + block
+    lines = existing.splitlines(keepends=True)
+    begins = [i for i, line in enumerate(lines) if line.rstrip(b"\r\n") == RECORD_BEGIN]
+    ends = [i for i, line in enumerate(lines) if line.rstrip(b"\r\n") == RECORD_END]
+    if existing.count(RECORD_BEGIN) != len(begins) or existing.count(RECORD_END) != len(ends):
+        raise NotAllowed("record_invalid")
+    if not begins and not ends:
+        head = existing if existing.endswith(b"\n") or not existing else existing + b"\n"
+        return head + (b"\n" if head else b"") + block
+    if len(begins) != 1 or len(ends) != 1 or begins[0] > ends[0]:
+        raise NotAllowed("record_invalid")
+    return b"".join(lines[: begins[0]]) + block + b"".join(lines[ends[0] + 1 :])
 
 
 @dataclass(frozen=True)
@@ -809,19 +848,25 @@ class Store:
             )
         return read_jsonl_strict(data) if data else []
 
-    def _approval_code(
-        self, doc: Mapping[str, Any], folder: str, current: str, effective: str, now: float
-    ) -> str | None:
+    def _bound_approval(
+        self, doc: Mapping[str, Any], folder: str, current: str, effective: str
+    ) -> tuple[str | None, dict[str, Any] | None]:
+        """``(None, approval)`` when ``approval.json`` is the committed approval of this
+        change: canonical bytes equal to the last registry line for this change and
+        project, the state's nonce, this plan hash and review, a tier at least
+        ``effective`` and the state tier, and a validity window within the policy TTL.
+        Otherwise ``(code, None)``. Time against now (not yet valid, expired) is the
+        caller's check."""
         try:
             data = paths.read_authority(folder, "approval.json", 1 << 20)
         except UnsafePath:
-            return "approval_invalid"
+            return "approval_invalid", None
         if data is None or doc["approval_nonce"] is None:
-            return "approval_missing"
+            return "approval_missing", None
         try:
             approval = schema.parse_approval(data)
             if canonical_bytes(approval) != data:
-                return "approval_invalid"
+                return "approval_invalid", None
             rows = self._registry_rows()
             last = None
             for row in rows:
@@ -829,22 +874,32 @@ class Store:
                 if row["change_id"] == doc["id"] and row["project"] == self.roots.project:
                     last = row
         except (Invalid, LedgerFormatError, UnsafePath, StoreError, fsutil.FsError, OSError):
-            return "approval_invalid"
+            return "approval_invalid", None
         if last is None or last != approval:
-            return "approval_invalid"
+            return "approval_invalid", None
         if approval["change_id"] != doc["id"] or approval["project"] != self.roots.project:
-            return "approval_invalid"
+            return "approval_invalid", None
         if not hmac.compare_digest(approval["nonce"], doc["approval_nonce"]):
-            return "approval_invalid"
+            return "approval_invalid", None
         if approval["plan_hash"] != current or approval["review_sha256"] != doc["review_sha"]:
-            return "approval_invalid"
+            return "approval_invalid", None
         rank = TIER_RANK[approval["tier"]]
         if rank < TIER_RANK[effective] or rank < TIER_RANK[doc["tier"]]:
-            return "approval_invalid"
+            return "approval_invalid", None
         approved = schema.utc_parse(approval["approved_at"])
         expires = schema.utc_parse(approval["expires_at"])
         if expires - approved > self.policy.ttl_hours * 3600 + 1:
-            return "approval_invalid"
+            return "approval_invalid", None
+        return None, approval
+
+    def _approval_code(
+        self, doc: Mapping[str, Any], folder: str, current: str, effective: str, now: float
+    ) -> str | None:
+        code, approval = self._bound_approval(doc, folder, current, effective)
+        if code is not None or approval is None:
+            return code or "approval_invalid"
+        approved = schema.utc_parse(approval["approved_at"])
+        expires = schema.utc_parse(approval["expires_at"])
         if approved > now:
             return "approval_invalid"
         if now >= expires:
@@ -1439,9 +1494,10 @@ class Store:
          10. any UNMEASURED: ``open-unverified/unmeasured`` (stays active, no writes);
          11. a planned target or step never executed: ``failed/execution_incomplete``;
          12. otherwise ``closed/all_pass``.
-        Writes: ledger, then the state (halt cleared), then ``active.json`` = null for
-        closed/failed. A failed pointer write leaves the pointer on the ended change;
-        running ``close`` again finishes it (rule 1).
+        Writes: ledger, then the state (halt cleared), then for ``closed`` the close record
+        block in ``record.md`` (``_write_record``), then ``active.json`` = null for
+        closed/failed. A failed record or pointer write leaves the pointer on the ended
+        change; running ``close`` again finishes it (rule 1, which rewrites the same block).
         """
         self._actor(actor)
         now = self.clock()
@@ -1450,10 +1506,11 @@ class Store:
             if doc["state"] in ("closed", "failed"):
                 if type(expect_seq) is not int or doc["seq"] != expect_seq:
                     raise Conflict("seq")
+                record = self._write_record(doc) if doc["state"] == "closed" else None
                 self._log("close_finish", doc, doc["seq"], actor=actor,
                           reason_code="already_closed")  # fmt: skip
                 self._clear_active()
-                return CloseResult(doc["seq"], doc["state"], "already_closed")
+                return CloseResult(doc["seq"], doc["state"], "already_closed", record)
             if type(expect_seq) is not int or doc["seq"] != expect_seq:
                 raise Conflict("seq")
             if doc["inflight"] is not None or self._token_on_disk() is not None:
@@ -1495,9 +1552,123 @@ class Store:
         new["halted"] = None
         self._log("close", new, doc["seq"] + 1, actor=actor, reason_code=reason)
         self._commit(new, now)
+        record = self._write_record(new) if state == "closed" else None
         if state in ("closed", "failed"):
             self._clear_active()
-        return CloseResult(new["seq"], state, reason)
+        return CloseResult(new["seq"], state, reason, record)
+
+    def _approval_line(self, doc: Mapping[str, Any], folder: str) -> str:
+        """The approval as the write gate binds it (``_bound_approval``), without the
+        expiry check: an approval may lapse after the writes it allowed. Anything else,
+        including an unreadable registry, is shown as not confirmed and never blocks."""
+        if doc["tier"] == "standard":
+            return "not required (standard change)"
+        try:
+            code, record = self._bound_approval(doc, folder, doc["plan_hash"], doc["tier"])
+        except (Invalid, StoreError, fsutil.FsError, OSError, KeyError, TypeError):
+            code, record = "approval_invalid", None
+        if code is not None or record is None:
+            return (
+                "not confirmed: approval.json does not match the committed approval "
+                "and the approval registry, so no approver is shown"
+            )
+        who = _record_text(record["approver"]["os_user"])
+        return f"`{who}` at {_record_text(record['approved_at'], 40)} (`cab approve`)"
+
+    def _record_block(self, doc: Mapping[str, Any]) -> bytes:
+        """The close record of a ``closed`` change, from committed state and evidence only."""
+        folder = self._change_dir(doc)
+        evidence = self.verify_evidence(doc)
+        review = self._review(doc)
+        if review is None or review["change_id"] != doc["id"]:
+            review_line = "no review record matches the change state"
+        else:
+            review_line = f"`{review['verdict']}`"
+            if review["verdict"] == "PASS_WITH_CONDITIONS":
+                acked = doc["ack_review_sha"] is not None and hmac.compare_digest(
+                    doc["ack_review_sha"], doc["review_sha"] or ""
+                )
+                review_line += (
+                    "; conditions acknowledged by a person with `cab ack` (kept in the change "
+                    "state and the audit ledger; there is no separate acknowledgement file)"
+                    if acked
+                    else "; no acknowledgement of these conditions is recorded"
+                )
+        if doc["tier"] == "standard" and review is None:
+            review_line = "not required (standard change)"
+        lines = [
+            RECORD_BEGIN.decode("ascii"),
+            "## Close record",
+            "",
+            f"- Change: `{doc['id']}` (`{_record_text(doc['slug'])}`)",
+            "- Result: closed; every written target has PASS with committed evidence",
+            f"- Closed at: {_record_text(doc['updated_at'], 40)}, state sequence {doc['seq']}",
+            f"- Tier: `{doc['tier']}`",
+            f"- Plan hash: `{doc['plan_hash']}`",
+            f"- Review: {review_line}",
+            f"- Approval: {self._approval_line(doc, folder)}",
+            f"- Ledger: the `close` row with sequence {doc['seq']} is in the audit ledger. "
+            "This build keeps no ledger hash chain, so there is no head hash to record.",
+            "",
+            "| unit | target | result | verified at |",
+            "| --- | --- | --- | --- |",
+        ]
+        rows: list[tuple[int, str, str, str]] = []
+        for unit in doc["units"]:
+            if unit["outcome"] is None:
+                continue
+            record = evidence.get(unit["n"])
+            when = _record_text(record["finished_at"], 40) if record else "?"
+            for target in unit["targets"]:
+                result = record["results"][target]["verdict"] if record else unit["verify"]
+                rows.append((unit["n"], target, str(result), when))
+        for n, target, result, when in rows[:MAX_RECORD_ROWS]:
+            lines.append(f"| {n} | `{_record_text(target)}` | {result} | {when} |")
+        rest = rows[MAX_RECORD_ROWS:]
+        if rest:
+            counts: dict[str, int] = {}
+            for _n, _target, result, _when in rest:
+                counts[result] = counts.get(result, 0) + 1
+            summary = ", ".join(f"{counts[v]} {v}" for v in sorted(counts))
+            lines += [
+                "",
+                f"{len(rest)} more target results are not listed here ({summary}). "
+                "`verify.json` in this folder holds every result as committed evidence.",
+            ]
+        lines.append(RECORD_END.decode("ascii"))
+        return ("\n".join(lines) + "\n").encode("utf-8")
+
+    def _write_record(self, doc: Mapping[str, Any]) -> str:
+        """Put the close record block into ``record.md``; ``written`` or ``unchanged``.
+
+        Runs under L_state after the ``closed`` commit and before the pointer is cleared, so
+        a failure here leaves the pointer on the ended change and ``close`` again finishes
+        it (rule 1). Text outside the markers is kept byte for byte. A link, special,
+        hardlinked or oversized file (``record_unsafe``), broken markers
+        (``record_invalid``) or a file that changed while it was merged (``record_changed``)
+        is refused without writing.
+        """
+        folder = self._change_dir(doc)
+        try:
+            existing = paths.read_authority(folder, RECORD_NAME, MAX_RECORD_BYTES)
+        except UnsafePath:
+            raise NotAllowed("record_unsafe") from None
+        data = _splice_record(existing, self._record_block(doc), doc["id"])
+        if len(data) > MAX_RECORD_BYTES:
+            raise NotAllowed("record_unsafe")
+        if data == existing:
+            return "unchanged"
+        try:
+            again = paths.read_authority(folder, RECORD_NAME, MAX_RECORD_BYTES)
+        except UnsafePath:
+            raise NotAllowed("record_unsafe") from None
+        if again != existing:
+            raise Conflict("record_changed")
+        try:
+            fsutil.atomic_write(os.path.join(folder, RECORD_NAME), data)
+        except fsutil.FsError:
+            raise NotAllowed("record_unsafe") from None
+        return "written"
 
     def _clear_active(self) -> None:
         fsutil.atomic_write(

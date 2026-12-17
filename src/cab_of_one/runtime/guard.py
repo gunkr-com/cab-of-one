@@ -12,8 +12,11 @@
    ``shellscan`` for Bash) -> deny, for every caller.
 3. S3 classification; scripts are read only inside the project, relative to the event cwd.
 4. Subagents (``agent_id`` present): role-local files only, reads with a durable ledger
-   row, not-admin Bash only from the strict allow list, never an administrative write.
+   row, not-admin Bash only from the strict allow list, never an administrative write,
+   and never the Agent, Task or Skill tool.
 5. Main session: not-admin is no objection; a read is allowed after its ledger row.
+   Starting a harness subagent or skill by its exact name is not-admin (S3); any other
+   Agent, Task or Skill call is unknown-admin and goes to step 6 like any write.
 6. Administrative write: ``Store.guard_write`` (state lock, re-validation, reservation,
    ledger row) or deny.
 
@@ -33,7 +36,7 @@ from typing import Any
 
 from . import hookio, paths, schema, shellscan
 from .classification_types import KIND_NOT_ADMIN, KIND_READ, Result, leaves
-from .classify import MAX_SCRIPT_BYTES, classify_tool_call, tier_floor
+from .classify import DELEGATION_TOOLS, MAX_SCRIPT_BYTES, classify_tool_call, tier_floor
 from .hookio import Decision
 from .ledger import Ledger, LedgerError, display_command, fingerprint
 from .paths import ROLE_FILES, Roots
@@ -428,6 +431,10 @@ def _decide(
 
     # 4. subagents
     if ev.is_subagent:
+        if ev.tool_name in DELEGATION_TOOLS:
+            # Starting harness agents and skills is the main session's job; a subagent's
+            # nested delegation stays refused as before.
+            return log.deny("subagent_write", r)
         if ev.tool_name in PATH_TOOLS:
             if _role_file_ok(ev, roots, policy, catalog, ledger):
                 return Decision.allow()

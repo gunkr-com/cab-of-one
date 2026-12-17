@@ -28,7 +28,7 @@ cab-of-one은 적대적이기보다 부주의한 에이전트를 상정해 만�
 
 ### 거부 규칙
 
-생성된 `.claude/settings.json`은 다음에 대한 `Edit`과 `Write`를 거부합니다.
+생성된 `.claude/settings.json`은 다음 경로에 `Edit(path)` 거부 규칙을 둡니다. Claude Code는 이 규칙을 `Write`를 포함한 모든 기본 파일 편집 도구에 적용합니다.
 
 - 통제 장치: `.claude/`, `policy/`, `audit/`, `.cab/state/`, `.cab/manifest.json`, `.cab/backups/`;
 - 각 변경의 `approval.json`, `review.json`, `verify.json`, `snapshot.json`.
@@ -37,7 +37,8 @@ cab-of-one은 적대적이기보다 부주의한 에이전트를 상정해 만�
 
 Claude Code는 거부 규칙이 bypass 모드를 포함한 모든 권한 모드에 적용된다고 문서화하고 있습니다. 한계:
 
-- 거부 규칙은 도구 이름과 패턴에 일치합니다. 같은 파일을 다른 방법으로 쓰는 셸 명령은 그 범위 밖이므로, 가드가 같은 확인을 반복합니다.
+- 거부 규칙은 도구 이름과 패턴에 일치합니다. 같은 파일을 다른 방법으로 쓰는 셸 명령은 그 범위 밖이므로, 가드가 모든 도구에 대해 같은 확인을 반복합니다.
+- 이전 버전은 `Write(path)` 규칙도 썼습니다. Claude Code가 이 규칙을 일치하지 않는 규칙으로 보고하므로 더는 생성하거나 요구하지 않습니다. `cab setup apply`를 다시 실행하면 cab-of-one이 넣은 것을 거둡니다.
 - 허용 규칙은 bypass 모드에서 효과가 없습니다. 허용 규칙이 관문으로 의도된 것처럼 보이면 `cab doctor`가 경고합니다.
 
 ### PreToolUse 가드

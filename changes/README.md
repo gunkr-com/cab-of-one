@@ -17,7 +17,8 @@ This folder is evidence. The generator does not create or delete anything in it,
 | `review.json` | the SubagentStop hook | The `safety-reviewer` verdict and findings, bound to the plan hash |
 | `approval.json` | `cab approve`, run by a person in a terminal | Approval bound to the plan and review, with an expiry |
 | `verify.json` | `cab verify` | The observed value for each target, with attempt count and result (PASS, FAIL or UNMEASURED) |
-| `record.md` | `recorder` subagent | What changed and why, the verification table, how to undo it, and one lesson |
+| `rereads.md` | the main session, before the recorder runs | Extra read-only re-reads after `cab verify` (command, time, observed fields). These are observations, not verification results |
+| `record.md` | `recorder` subagent, then `cab close` | What changed and why, the verification table, how to undo it, and one lesson. A successful `cab close` adds a close record block between marker lines, taken from the committed state and evidence. It covers the tier, the review and any acknowledgement, the approval, each target's PASS and the close sequence. Text outside the markers is kept |
 
 Deny rules and the guard stop agents from writing `snapshot.json`, `review.json`, `approval.json` and `verify.json`.
 

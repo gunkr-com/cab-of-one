@@ -28,7 +28,7 @@ The real defence for a real tenant is identity separation. See [identity.md](ide
 
 ### Deny rules
 
-The generated `.claude/settings.json` denies `Edit` and `Write` on:
+The generated `.claude/settings.json` has `Edit(path)` deny rules, which Claude Code applies to every built-in file-editing tool, `Write` included, for:
 
 - the controls: `.claude/`, `policy/`, `audit/`, `.cab/state/`, `.cab/manifest.json` and `.cab/backups/`;
 - each change's `approval.json`, `review.json`, `verify.json` and `snapshot.json`.
@@ -37,7 +37,8 @@ It also denies `Bash` for `cab approve`, `cab ack`, `cab resume`, `cab setup app
 
 Claude Code documents deny rules as applying in every permission mode, including bypass mode. Limits:
 
-- Deny rules match tool names and patterns. A shell command that writes the same file in another way is outside their reach, so the guard repeats the check.
+- Deny rules match tool names and patterns. A shell command that writes the same file in another way is outside their reach, so the guard repeats the check for every tool.
+- Earlier versions also wrote `Write(path)` rules. Claude Code reports those as never matching, so they are no longer generated or required. Running `cab setup apply` again removes the ones cab-of-one added.
 - Allow rules have no effect in bypass mode. `cab doctor` warns when allow rules look like they are meant as a gate.
 
 ### The PreToolUse guard

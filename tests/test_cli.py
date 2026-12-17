@@ -745,6 +745,25 @@ class CloseStatusTests(CliCase):
                 self.assertEqual(self.p.change_doc()["state"], state)
                 if state != "closed":
                     self.assertIn("not closed", out)
+                    self.assertFalse((self.p.folder / "record.md").exists())
+                else:
+                    self.assertIn("record.md close record: written.", out)
+                    self.assertIn(b"## Close record", (self.p.folder / "record.md").read_bytes())
+
+    def test_close_record_markers_broken_reports_and_retry_finishes(self) -> None:
+        self.p.targets = (TARGET,)
+        self.executed("PASS")
+        record = self.p.folder / "record.md"
+        record.write_bytes(b"<!-- cab-of-one close record: end -->\nnotes\n")
+        code, _, err = self.p.cab("close", CHANGE_ID)
+        self.assertEqual(code, 3)
+        self.assertIn("record_invalid", err)
+        self.assertEqual(self.p.change_doc()["state"], "closed")
+        record.write_bytes(b"notes\n")
+        code, out, _ = self.p.cab("close", CHANGE_ID)
+        self.assertEqual(code, 0)
+        self.assertIn("closed (already_closed)", out)
+        self.assertTrue(record.read_bytes().startswith(b"notes\n\n<!-- cab-of-one"))
 
     def test_close_with_unverified_writes_is_refused(self) -> None:
         self.executed(None)

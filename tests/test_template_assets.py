@@ -46,11 +46,14 @@ ALLOWED_PLACEHOLDERS: frozenset[str] = frozenset()  # core assets need none toda
 FICTIONAL_DOMAINS = ("contoso.example", "example.net", "example.com", "example.org")
 FINDING_CODE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 
+# The simulator trust that the generated demo policy actually writes (render._policy): the
+# project script only. A bare ``simtenant`` command word is not trusted there.
 S3_POLICY = {
     "adapters": {"enabled": ["simtenant", "m365-powershell", "azure-cli", "graph-http"]},
     "tiers": {"critical_patterns": []},
-    "classifier": {"trusted_simtenant_commands": ["simtenant"]},
+    "classifier": {"trusted_simtenant_scripts": ["simtenant/simtenant.py"]},
 }
+BARE_SIMTENANT = re.compile(r"[`\"']simtenant --state")
 
 
 def agent_path(name: str) -> Path:
@@ -240,6 +243,49 @@ class ExampleContractTests(unittest.TestCase):
         self.assertIsNotNone(probe)
         self.assertEqual(bash(probe.group(1)).kind, KIND_READ)
 
+    def test_s3_policy_is_the_generated_demo_trust(self) -> None:
+        from cab_of_one.setup import render
+
+        self.assertEqual(
+            S3_POLICY["classifier"], {"trusted_simtenant_scripts": [render.SIMTENANT_SCRIPT]}
+        )
+
+    def test_runbook_example_passes_plan_check_probe_validation(self) -> None:
+        """The checks ``cab plan check`` runs on [[verify]]: one probe per target, and each
+        probe accepted by the verify runner in a project laid out like the generated one."""
+        from cab_of_one.runtime import probes
+        from test_guard import Project
+
+        plan = schema.load_change(
+            fenced_blocks(read(agent_path("runbook-author")), "toml")[0].encode(), "CHG-0007"
+        )
+        targets = {t for step in plan.steps for t in step.targets}
+        self.assertTrue(plan.verify)
+        self.assertEqual(len(plan.verify), len(targets))
+        self.assertEqual({spec.target for spec in plan.verify}, targets)
+        project = Project(self)  # trusts simtenant/simtenant.py exactly like the demo policy
+        policy, _ = project.runtime()
+        for spec in plan.verify:
+            with self.subTest(target=spec.target):
+                checked = probes.validate(spec, plan, policy, project.roots)
+                self.assertNotIsInstance(checked, probes.Unmeasured, getattr(checked, "reason", ""))
+                self.assertEqual(checked.scope, plan.tenant)
+                if spec.expect == "active":
+                    self.assertTrue(spec.checks)
+
+    def test_bare_simtenant_is_not_a_trusted_command_in_any_asset(self) -> None:
+        self.assertTrue(bash("simtenant --state tenant/contoso.json get users u-1042").unknown)
+        for path in all_assets():
+            with self.subTest(path=path.name):
+                self.assertIsNone(BARE_SIMTENANT.search(read(path)))
+
+    def test_investigators_read_the_probe_skill_file_directly(self) -> None:
+        for name in ("impact-analyst", "verifier"):
+            with self.subTest(agent=name):
+                body = flat(split_frontmatter(read(agent_path(name)))[1])
+                self.assertIn("`.claude/skills/readonly-probes/skill.md`", body)
+                self.assertIn("do not call the skill or agent tool", body)
+
     def test_safety_reviewer_verdict_example_matches_runtime_schema(self) -> None:
         blocks = fenced_blocks(read(agent_path("safety-reviewer")), "json")
         self.assertEqual(len(blocks), 1)
@@ -250,6 +296,38 @@ class ExampleContractTests(unittest.TestCase):
             self.assertEqual(set(finding), {"code", "detail"})
             self.assertRegex(finding["code"], FINDING_CODE)
             self.assertLessEqual(len(finding["detail"]), 2000)
+
+    def test_rereads_are_captured_before_the_recorder_and_ack_is_not_a_file(self) -> None:
+        skill = flat(read(skill_path("change")))
+        self.assertLess(skill.index("`rereads.md`"), skill.index("start the `recorder` subagent"))
+        self.assertIn("close record block in `record.md`", skill)
+        recorder_at = skill.index("start the `recorder` subagent")
+        wait_at = skill.index("wait until it has finished and returned before you run close")
+        close_at = skill.index("`.claude/hooks/cab/cab close chg-nnnn` closes")
+        self.assertLess(recorder_at, wait_at)
+        self.assertLess(wait_at, close_at)
+        recorder = flat(read(agent_path("recorder")))
+        self.assertIn("`rereads.md`", recorder)
+        self.assertIn("they are not verification results", recorder)
+        self.assertIn("approval has a file", recorder)
+        self.assertIn("acknowledgement has no file", recorder)
+        self.assertIn("never write that an acknowledgement is missing", recorder)
+        self.assertIn("do not write that a close is missing", recorder)
+        self.assertIn("never write, copy or imitate those marker lines", recorder)
+
+    def test_safety_reviewer_final_message_has_only_the_verdict_fence(self) -> None:
+        body = flat(read(agent_path("safety-reviewer")))
+        self.assertIn("exactly one fenced json block and nothing after it", body)
+        self.assertIn("must contain no other code fence", body)
+
+    def test_change_skill_resnapshots_before_a_fresh_review_after_block(self) -> None:
+        body = flat(read(skill_path("change")))
+        start = body.index("on `block`")
+        line = body[start : body.index("on `pass_with_conditions`", start)]
+        check = line.index("cab plan check chg-nnnn")
+        snapshot = line.index("cab snapshot chg-nnnn")
+        self.assertLess(check, snapshot)
+        self.assertLess(snapshot, line.index("fresh `safety-reviewer`"))
 
     def test_safety_reviewer_names_every_verdict(self) -> None:
         body = read(agent_path("safety-reviewer"))
@@ -379,7 +457,13 @@ class MechanismTests(unittest.TestCase):
             "at least `normal`",
             "first unit first",
             "first failure stops",
-            "`cab approve chg-nnnn`",
+            "`.claude/hooks/cab/cab approve chg-nnnn`",
+            "`.claude/hooks/cab/cab new chg-nnnn <slug>`",
+            "`.claude/hooks/cab/cab intake chg-nnnn`",
+            "`.claude/hooks/cab/cab plan check chg-nnnn`",
+            "`.claude/hooks/cab/cab snapshot chg-nnnn`",
+            "`.claude/hooks/cab/cab verify chg-nnnn`",
+            "`.claude/hooks/cab/cab close chg-nnnn`",
             "`cab ack`",
             "`cab resume`",
             "verification debt",

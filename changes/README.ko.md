@@ -21,7 +21,8 @@
 | `review.json` | SubagentStop 훅 | 계획 해시에 묶인 `safety-reviewer` 판정과 발견 사항 |
 | `approval.json` | 사람이 터미널에서 실행하는 `cab approve` | 계획과 검토에 묶인 승인. 만료 시각 포함 |
 | `verify.json` | `cab verify` | 대상별 관찰 값, 시도 횟수, 결과(PASS, FAIL 또는 UNMEASURED) |
-| `record.md` | `recorder` 서브에이전트 | 무엇을 왜 바꿨는지, 검증 표, 되돌리는 방법, 교훈 하나 |
+| `rereads.md` | recorder 실행 전 메인 세션 | `cab verify` 이후 추가로 한 읽기 전용 재조회(명령, 시각, 관찰한 필드). 검증 결과가 아니라 관찰 기록 |
+| `record.md` | `recorder` 서브에이전트, 그다음 `cab close` | 무엇을 왜 바꿨는지, 검증 표, 되돌리는 방법, 교훈 하나. `cab close`가 성공하면 확정된 상태와 증거에서 만든 마감 기록 블록을 표식 줄 사이에 넣습니다. 이 블록은 등급, 검토와 확인(ack), 승인, 대상별 PASS, 마감 순번을 담습니다. 표식 밖의 글은 그대로 둡니다 |
 
 거부 규칙(deny rules)과 guard는 에이전트가 `snapshot.json`, `review.json`, `approval.json`, `verify.json`을 쓰지 못하게 막습니다.
 
