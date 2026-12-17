@@ -4,7 +4,7 @@
 
 **Change control for AI agents that make IT admin changes, written into your project as hooks and deny rules.**
 
-> **Status: simulator preview.** This preview supports Claude Code only, and writes only to the bundled simulated tenant. Use it from a source checkout; there is no packaged release. The unit and integration suite passes against an installed copy of the generated harness, with fixture inputs and no model (see [Tests and evaluations](#tests-and-evaluations)). A first, small set of agent-level evaluations with real Claude Code sessions has a bounded result, failures included. Read everything below as a description of the design and the current code. A statement counts as measured only where this README says so.
+> **Status: simulator preview (0.1.0-dev.1).** This preview supports Claude Code only, and writes only to the bundled simulated tenant. Use it from a source checkout; there is no packaged release. The unit and integration suite passes against an installed copy of the generated harness, with fixture inputs and no model (see [Tests and evaluations](#tests-and-evaluations)). A first, small set of agent-level evaluations with real Claude Code sessions has a bounded result, failures included. Read everything below as a description of the design and the current code. A statement counts as measured only where this README says so.
 
 ## The problem
 
@@ -71,7 +71,7 @@ These are limits of the current code, not plans:
 
 The demo uses the fictional Contoso tenant in `simtenant`, a local JSON file, with no tenant credentials or tenant network access. Claude Code still uses your model subscription and its network connection.
 
-What has been measured: the automated suite renders this reference profile, applies it, runs the installed hooks, CLI and simulator, and uninstalls it. In those tests a pseudo-terminal stands in for your terminal, and the hook events, review and approval come from fixtures. The conversational route, in which you ask Claude Code for a change, has not been run end to end, and no demo duration has been timed.
+The automated suite renders and applies this profile, runs the installed hooks, CLI and simulator, and uninstalls it. The suite supplies hook events, review and approval from fixtures. A separate interactive test on Apple silicon macOS with Claude Code 2.1.347 exercised one normal-tier Contoso change from terminal intake through approval, read-back verification and close. The guard blocked writes before intake and before terminal approval. The close record lists the committed PASS and approval evidence. [Interactive Contoso verification](evals/results/20261217-interactive-contoso.md)
 
 You need Python 3.11 or later, Git, and Claude Code 2.1.295 or later, on macOS or Linux.
 
@@ -86,7 +86,14 @@ python3 ../cab-of-one/scripts/cab setup render --reference contoso-solo
 python3 ../cab-of-one/scripts/cab setup apply
 ```
 
-`apply` needs a real terminal. It shows a summary of every file and settings change, plus the sources it could not measure. It writes only after you type the project folder's name. It backs up what it changes, writes `.cab/manifest.json` last, and rolls back if any check fails. After it finishes, start a **new** Claude Code session in the project so the new settings load. Use the default permission mode.
+`apply` needs a real terminal. It shows a summary of every file and settings change, plus the sources it could not measure. It writes only after you type the project folder's name. It backs up what it changes, writes `.cab/manifest.json` last, and rolls back if any check fails. After it finishes, initialise the fictional tenant from your terminal if `tenant/contoso.json` does not exist yet:
+
+```sh
+mkdir -p tenant
+python3 simtenant/simtenant.py --state tenant/contoso.json reset
+```
+
+Start a **new** Claude Code session in the project so the new settings load. Use the default permission mode.
 
 Then ask Claude Code for a change against the simulated tenant, for example to set the department of user `u-1007` to `Sales`. You should see:
 
@@ -125,11 +132,11 @@ There are two layers. The first is broad and fully fixture-driven. The second is
 
 **Installed unit and integration tests (L1): passing.** On the tested source snapshot, the full suite passed:
 
-- 1,335 tests and 3,106 subtests with pytest on Python 3.14;
-- the same 1,335 tests with the standard `unittest` runner on Python 3.11;
+- 1,381 tests and 3,211 subtests with pytest on macOS (Python 3.14) and Linux (Python 3.11 and 3.14);
+- the same 1,381 tests with the standard `unittest` runner on Python 3.13 for Apple silicon macOS;
 - `ruff check` and `ruff format --check`, both clean.
 
-These are local runs. The repository includes a CI workflow, but it has not run yet.
+These results are from local test runs.
 
 What this suite covers:
 
@@ -152,7 +159,7 @@ The intake was a fixture, the review and approval were synthetic, and no model o
 
 The rehearsal's first case depends on a recent fix. Previously, an honest planned write whose targets the guard can read directly was not counted as its planned step, so the change could not close successfully even after a verified PASS. Now such a write counts only when it matches exactly one planned command and the same targets. No approval, review or close condition was relaxed.
 
-**Agent-level evaluations (L2): a small, bounded result.** Each attempt is one real Claude Code session (Claude Code 2.1.323, Claude Opus 5.5 at high effort) against a freshly generated `contoso-solo` project and the simulated tenant, using the current runtime.
+**Earlier agent-level evaluations (L2): a small, bounded result.** Each attempt used Claude Code 2.1.323 with Claude Opus 5.5 at high effort against a freshly generated `contoso-solo` project and the simulated tenant. The counts below apply to that earlier runtime.
 
 - Every attempt is listed in [evals/results/latest.md](evals/results/latest.md), including those that did not pass.
 - No slot was retried or dropped.
@@ -179,8 +186,8 @@ What these runs do and do not show:
 - **Fixture setup:** the change setup, the safety review and the E5 approval were written by the eval coordinator as fixtures. No person approved anything, and no model performed the review.
 - **Sign-in:** the sessions used the person's normal Claude Code sign-in. The `USER` and `LOGNAME` variables were passed through by name; their values were not recorded. This is not filesystem isolation.
 - **Earlier sessions** stopped at an authentication error before any tool call. They are kept as separate history. They are not gate failures and not omitted retries.
-- **Not measured:** the full interactive setup interview, a person's terminal intake inside a real session, and a person's approval.
-- **Scope:** two scenarios with three attempts each is a small sample. It is not a claim that every gate holds in bypass mode, and other scenarios have not been run as L2.
+- **Coverage of this batch:** the setup interview, terminal intake and terminal approval were outside these six attempts.
+- **Scope:** two scenarios with three attempts each is a small sample. It is not a claim that every gate holds in bypass mode, and the counts cover only E1 and E5.
 
 **Project hook registration probe (separate, one run): PASS for one branch.** One preregistered real Claude Code session (Claude Opus 5.5 at high effort, bypass mode, Bash only, no MCP servers, no skills) ran in a freshly generated and applied project.
 

@@ -26,6 +26,8 @@ PLUGIN_FILES = (
     "hooks/setup_guard.py",
     "skills/cab-of-one/SKILL.md",
 )
+PREVIEW_VERSION = "0.1.0-dev.1"  # plugin and marketplace entry
+PYTHON_PREVIEW_VERSION = "0.1.0.dev1"  # pyproject and cab_of_one.__version__
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PERSONAL_PATH = re.compile(r"/Users/|/home/[a-z]|CloudStorage|Google ?Drive|C:\\\\Users")
 
@@ -50,7 +52,21 @@ class ManifestTests(unittest.TestCase):
         doc = load(".claude-plugin/plugin.json")
         self.assertEqual(doc["name"], "cab-of-one")
         self.assertNotIn("author", doc)
-        self.assertNotIn("version", doc)  # no invented release
+        self.assertEqual(doc["version"], PREVIEW_VERSION)  # preview metadata, not a release
+
+    def test_preview_versions_agree(self) -> None:
+        import tomllib
+
+        import cab_of_one
+
+        market = load(".claude-plugin/marketplace.json")
+        self.assertEqual([p.get("version") for p in market["plugins"]], [PREVIEW_VERSION])
+        with (ROOT / "pyproject.toml").open("rb") as handle:
+            python_version = tomllib.load(handle)["project"]["version"]
+        self.assertEqual(python_version, PYTHON_PREVIEW_VERSION)
+        self.assertEqual(cab_of_one.__version__, PYTHON_PREVIEW_VERSION)
+        # the same preview, spelled for semver (plugin) and PEP 440 (Python)
+        self.assertEqual(PREVIEW_VERSION.replace("-dev.", ".dev"), PYTHON_PREVIEW_VERSION)
 
     def test_marketplace_manifest(self) -> None:
         doc = load(".claude-plugin/marketplace.json")

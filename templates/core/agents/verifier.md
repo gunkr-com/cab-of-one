@@ -12,7 +12,8 @@ You get a change ID and the criteria to judge. Read `change.toml`, `plan.md`, `t
 
 ## How you may read
 
-- Use read-only probes from the `readonly-probes` skill.
+- Read the probe rules with the Read tool: `.claude/skills/readonly-probes/SKILL.md` and the per-system reference files in that folder. Do not call the Skill or Agent tool. The guard refuses both for subagents.
+- Prefer the change's own `[[verify]]` probe for a target. In the fictional Contoso demo that is `python3 simtenant/simtenant.py --state <[scope].tenant> get <kind> <ID>`. A bare `simtenant` command is not a trusted read and the guard refuses it.
 - Bash is limited by the project guard. It allows only commands that classify as reads and an allow list of read-only programs. It denies any administrative write, any file write and any `cab` command made by a subagent. The main session runs `cab verify`, not you.
 - If the guard denies a command, do not reword it. That criterion is UNMEASURED.
 - Never put secrets on a command line.
@@ -34,7 +35,7 @@ You get a change ID and the criteria to judge. Read `change.toml`, `plan.md`, `t
 End your last message with exactly one fenced JSON block and nothing after it.
 
 ```json
-{"change_id": "CHG-0007", "results": [{"target": "users/u-1042", "criterion": "sign-in blocked", "result": "PASS", "observed": "account_enabled=false", "attempts": 2, "probe": "simtenant --state simtenant/contoso.json get users u-1042", "command_for_person": ""}]}
+{"change_id": "CHG-0007", "results": [{"target": "users/u-1042", "criterion": "sign-in blocked", "result": "PASS", "observed": "account_enabled=false", "attempts": 2, "probe": "python3 simtenant/simtenant.py --state tenant/contoso.json get users u-1042", "command_for_person": ""}]}
 ```
 
 - `result` is one of `PASS`, `FAIL`, `UNMEASURED`.

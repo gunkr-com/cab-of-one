@@ -255,6 +255,13 @@ MESSAGES: dict[str, str] = {
     "ack_missing": "the review has conditions; a person must run cab ack first.",
     "not_conditions": "the review has no conditions to acknowledge.",
     "snapshot_incomplete": "there is no complete snapshot of this plan. Run cab snapshot.",
+    "record_invalid": "the change is closed, but record.md has broken or repeated close "
+    "record markers. Fix them by hand (keep one begin and one end line, or remove both), "
+    "then run cab close again.",
+    "record_unsafe": "the change is closed, but record.md is a link, special, hard-linked or "
+    "too large. Make it a plain file, then run cab close again.",
+    "record_changed": "the change is closed, but record.md changed while the close record "
+    "was written. Run cab close again.",
     "inflight_needs_clear": "a write never returned a result. Make sure it has stopped, "
     "then run cab resume with --clear-inflight.",
     "not_halted": "the change is not halted and nothing is in flight.",
@@ -889,7 +896,10 @@ def cmd_close(ctx: _Ctx, args: list[str]) -> int:
     doc = _active_doc(rt, cid)
     result = _store_call(rt.store.close, cid, AGENT_ACTOR, doc["seq"], doc["plan_hash"] or "")
     if result.state == "closed":
-        ctx.out(f"{cid}: closed ({result.reason}); every unit PASS with committed evidence.")
+        ctx.out(
+            f"{cid}: closed ({result.reason}); every unit PASS with committed evidence.",
+            f"  record.md close record: {result.record}.",
+        )
         return EXIT_OK
     if result.state == "failed":
         ctx.out(f"{cid}: failed ({result.reason}). It is not closed and not verified.")

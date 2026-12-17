@@ -397,10 +397,36 @@ class DenyAndLayerTests(Fixture):
     def test_missing_deny_rule_is_named(self) -> None:
         data = good_settings()
         data["permissions"]["deny"].remove("Bash(cab approve:*)")
-        data["permissions"]["deny"].remove("Write(./audit/**)")
+        data["permissions"]["deny"].remove("Edit(./audit/**)")
         self.write_settings(data)
         missing = {i.subject for i in self.run_doctor().by_code("deny_missing")}
-        self.assertEqual(missing, {"Bash(cab approve:*)", "Write(./audit/**)"})
+        self.assertEqual(missing, {"Bash(cab approve:*)", "Edit(./audit/**)"})
+
+    def test_default_required_deny_is_the_generated_floor(self) -> None:
+        from cab_of_one.runtime import config_lock
+
+        self.assertEqual(DEFAULT_REQUIRED_DENY, config_lock.FLOOR_DENY)
+        self.assertIn("Edit(./changes/*/snapshot.json)", DEFAULT_REQUIRED_DENY)
+        self.assertFalse([r for r in DEFAULT_REQUIRED_DENY if r.startswith("Write(")])
+        self.assertEqual(
+            doctor.HUMAN_COMMAND_RULES,
+            tuple(r for r in config_lock.FLOOR_DENY if r.startswith("Bash(")),
+        )
+
+    def test_default_inspect_accepts_the_edit_only_floor_and_names_a_gap(self) -> None:
+        from cab_of_one.runtime import config_lock
+
+        data = good_settings()
+        data["permissions"]["deny"] = ["Read(./secrets/**)", *config_lock.FLOOR_DENY]
+        self.write_settings(data)
+        self.assertEqual(self.run_doctor().by_code("deny_missing"), [])
+        # an older floor: Edit and Write for every path except snapshot.json
+        old = [r for r in config_lock.FLOOR_DENY if "snapshot.json" not in r]
+        old += [r.replace("Edit(", "Write(", 1) for r in old if r.startswith("Edit(")]
+        data["permissions"]["deny"] = old
+        self.write_settings(data)
+        missing = {i.subject for i in self.run_doctor().by_code("deny_missing")}
+        self.assertEqual(missing, {"Edit(./changes/*/snapshot.json)"})
 
     def test_deny_rules_merge_across_layers(self) -> None:
         data = good_settings()

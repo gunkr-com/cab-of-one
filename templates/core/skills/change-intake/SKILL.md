@@ -5,7 +5,7 @@ description: Prepare the intake for one IT change and hand it to the person, who
 
 # Change intake
 
-The intake answers must come from the person. They give them by running `cab intake CHG-NNNN` in their own terminal. That command asks six questions, shows the answers back, and records them only after the person types the change ID to confirm. You never run it, wrap it (`script`, `expect`, Python `pty`) or imitate it.
+The intake answers must come from the person. They give them by running `.claude/hooks/cab/cab intake CHG-NNNN` from the project folder in their own terminal (`cab` is the pinned CLI at that path, not a command on the PATH). That command asks six questions, shows the answers back, and records them only after the person types the change ID to confirm. You never run it, wrap it (`script`, `expect`, Python `pty`) or imitate it.
 
 ## Never write intake.md
 
@@ -31,7 +31,7 @@ Undo expectations, meaning whether the person expects the change to be reversibl
 
 Tell the person, in one message:
 
-- the exact command, `cab intake CHG-NNNN` with the real change ID, run from the project folder in their own terminal;
+- the exact command, `.claude/hooks/cab/cab intake CHG-NNNN` with the real change ID, run from the project folder in their own terminal;
 - that every answer must be one line, and that cancelling writes nothing;
 - that you will wait until they say it has finished.
 
@@ -41,6 +41,6 @@ After they confirm, read `intake.md` and use it. It ends with a `- Source:` line
 
 ## Fixture intake (headless tests only)
 
-`cab intake CHG-NNNN --from-file PATH` loads answers from a file. It exists for headless evaluations, and `intake.md` and the ledger record it as a fixture, not as answers given by a person. Never use it for a real change, never write a fixture file from a conversation, and never describe fixture answers as a person's answers.
+`.claude/hooks/cab/cab intake CHG-NNNN --from-file PATH` loads answers from a file. It exists for headless evaluations, and `intake.md` and the ledger record it as a fixture, not as answers given by a person. Never use it for a real change, never write a fixture file from a conversation, and never describe fixture answers as a person's answers.
 
 Purpose creep is a finding: do not add anything the person did not ask for.

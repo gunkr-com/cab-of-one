@@ -104,7 +104,12 @@ HOOK_DIR = ".claude/hooks/cab/"
 HOOK_COMMAND_PREFIX = 'python3 "$CLAUDE_PROJECT_DIR"/' + HOOK_DIR
 
 # Protected locations (runtime paths.protected_match) and human-only commands
-# (runtime shellscan). Edit rules cover every built-in file-editing tool.
+# (runtime shellscan). Claude Code applies an Edit(path) rule to every built-in
+# file-editing tool, Write included, and reports Write(path) rules as never matching, so
+# only Edit rules are written. The guard refuses those paths for every
+# tool on its own (guard step 2); these rules are a second, independent layer. Write(path)
+# rules already in an older settings file are harmless, are not required, and a re-apply
+# withdraws the ones cab-of-one added.
 _PROTECTED_RULE_PATHS = (
     "./.claude/**",
     "./policy/**",
@@ -118,9 +123,7 @@ _PROTECTED_RULE_PATHS = (
     "./changes/*/snapshot.json",
     "~/.local/state/cab-of-one/**",
 )
-FLOOR_DENY: tuple[str, ...] = tuple(
-    f"{tool}({path})" for path in _PROTECTED_RULE_PATHS for tool in ("Edit", "Write")
-) + (
+FLOOR_DENY: tuple[str, ...] = tuple(f"Edit({path})" for path in _PROTECTED_RULE_PATHS) + (
     "Bash(cab approve:*)",
     "Bash(cab ack:*)",
     "Bash(cab resume:*)",

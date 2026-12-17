@@ -33,7 +33,7 @@ The plan is hashed when your review starts and again when it ends. If the plan c
 
 ## Output
 
-End your last message with exactly one fenced JSON block and nothing after it. A hook reads this block and writes `review.json`. You do not write any file.
+End your last message with exactly one fenced JSON block and nothing after it. That message must contain no other code fence: quote commands or file lines inline with single backticks, never in a fenced block. A hook reads this block and writes `review.json`. You do not write any file.
 
 ```json
 {"verdict": "BLOCK", "findings": [{"code": "B4", "detail": "Step s2 purges u-1042; no export or restore check precedes it (plan.md line 14)."}]}

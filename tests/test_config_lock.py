@@ -549,6 +549,31 @@ class MainDefaultVerifierTests(ManifestBase):
 # --------------------------------------------------------------------------- shim and pins
 
 
+class DenyFloorTests(unittest.TestCase):
+    PROTECTED = (
+        "./.claude/**", "./policy/**", "./audit/**", "./.cab/state/**", "./.cab/manifest.json",
+        "./.cab/backups/**", "./changes/*/approval.json", "./changes/*/review.json",
+        "./changes/*/verify.json", "./changes/*/snapshot.json", "~/.local/state/cab-of-one/**",
+    )  # fmt: skip
+
+    def test_floor_has_one_edit_rule_per_protected_path_and_no_write_rules(self) -> None:
+        rules = [r for r in config_lock.FLOOR_DENY if not r.startswith("Bash(")]
+        self.assertEqual(rules, [f"Edit({p})" for p in self.PROTECTED])
+        self.assertFalse([r for r in config_lock.FLOOR_DENY if r.startswith("Write(")])
+        self.assertEqual(render.FLOOR_DENY, config_lock.FLOOR_DENY)
+
+    def test_older_settings_with_write_rules_still_hold_the_floor(self) -> None:
+        doc = floor_doc()
+        doc["permissions"]["deny"] += [f"Write({p})" for p in self.PROTECTED]
+        self.assertIsNone(config_lock.floor_gap(doc))
+
+    def test_dropping_an_edit_rule_is_a_floor_gap_even_with_its_write_rule(self) -> None:
+        doc = floor_doc()
+        doc["permissions"]["deny"].remove("Edit(./audit/**)")
+        doc["permissions"]["deny"].append("Write(./audit/**)")
+        self.assertEqual(config_lock.floor_gap(doc), ("floor_settings", "permissions.deny"))
+
+
 class TemplateTests(unittest.TestCase):
     def test_entry_shim_fails_closed_and_has_no_plugin_reference(self) -> None:
         data = (ROOT / "templates" / "core" / "hooks" / "config_lock.py").read_bytes()

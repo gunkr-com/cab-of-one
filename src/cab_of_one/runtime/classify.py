@@ -44,9 +44,15 @@ from .classification_types import (
 )
 
 __all__ = [
+    "AGENT_LAUNCH_FIELDS",
+    "AGENT_TOOL_NAMES",
     "CORE_CRITICAL_PATTERNS",
     "DEFAULT_NOT_ADMIN_TOOLS",
+    "DELEGATION_TOOLS",
+    "HARNESS_AGENTS",
+    "HARNESS_SKILLS",
     "MAX_SCRIPT_BYTES",
+    "SKILL_TOOL_NAME",
     "TIERS",
     "PolicyError",
     "Result",
@@ -64,6 +70,33 @@ TIERS = ("standard", "normal", "critical")
 _RANK = {"standard": 0, "normal": 1, "critical": 2}
 
 DEFAULT_NOT_ADMIN_TOOLS = ("Read", "Grep", "Glob", "Write", "Edit", "AskUserQuestion")
+
+# Harness delegation (DESIGN §10-6). Starting one of the generated subagents (the Agent
+# tool; ``Task`` is its older name) or loading one of the generated skills is not an
+# administrative write: everything a subagent then does is a separate tool call that the
+# guard decides on its own (subagents never write the tenant). Only an input whose
+# ``subagent_type`` or ``skill`` is exactly one of these names qualifies, and an Agent/Task
+# input must use only ``AGENT_LAUNCH_FIELDS``; anything else stays unknown-admin. Policy
+# cannot widen these sets; a person may still list a whole tool in ``not_admin_tools``.
+HARNESS_AGENTS = frozenset(
+    {"impact-analyst", "recorder", "runbook-author", "safety-reviewer", "verifier"}
+)
+HARNESS_SKILLS = frozenset(
+    {"blocker-catalog", "change", "change-intake", "readonly-probes", "tiering"}
+)
+AGENT_TOOL_NAMES = frozenset({"Agent", "Task"})
+# The only Agent/Task input fields of an ordinary in-project launch, with their types. Any
+# other field (resume, isolation, mode, team or teammate names, anything new) can change
+# the subagent's identity, working tree or permissions, so the call stays unknown-admin.
+AGENT_LAUNCH_FIELDS: Mapping[str, type] = {
+    "subagent_type": str,
+    "description": str,
+    "prompt": str,
+    "model": str,
+    "run_in_background": bool,
+}
+SKILL_TOOL_NAME = "Skill"
+DELEGATION_TOOLS = AGENT_TOOL_NAMES | {SKILL_TOOL_NAME}
 
 # Core "always critical" floor (DESIGN §3-4, §10-4-4). Matched case-insensitively
 # with fnmatch against the canonical form of every write leaf; policy patterns
@@ -1121,6 +1154,27 @@ def _classify_mcp(tool_name: str, cfg: _Config) -> Result:
     )
 
 
+def _harness_delegation(tool_name: str, tool_input: Any) -> Result | None:
+    """Not-admin for a harness subagent or skill named exactly; None for anything else."""
+    if tool_name in AGENT_TOOL_NAMES:
+        key, names, what = "subagent_type", HARNESS_AGENTS, "harness subagent"
+    elif tool_name == SKILL_TOOL_NAME:
+        key, names, what = "skill", HARNESS_SKILLS, "harness skill"
+    else:
+        return None
+    if not isinstance(tool_input, Mapping):
+        return None
+    if tool_name in AGENT_TOOL_NAMES:
+        for field, value in tool_input.items():
+            expected = AGENT_LAUNCH_FIELDS.get(field) if isinstance(field, str) else None
+            if expected is None or type(value) is not expected:
+                return None
+    name = tool_input.get(key)
+    if type(name) is not str or name not in names:
+        return None
+    return make_not_admin(f"{tool_name} {name}", what)
+
+
 def _classify_tool(tool_name: Any, tool_input: Any, cfg: _Config, read_file: Any) -> Result:
     if not isinstance(tool_name, str) or not tool_name:
         return make_unknown("tool name is missing")
@@ -1140,6 +1194,9 @@ def _classify_tool(tool_name: Any, tool_input: Any, cfg: _Config, read_file: Any
         return _classify_mcp(tool_name, cfg)
     if tool_name in cfg.not_admin_tools:
         return make_not_admin(tool_name, "built-in tool on the not-admin list")
+    delegation = _harness_delegation(tool_name, tool_input)
+    if delegation is not None:
+        return delegation
     return make_unknown("tool is not on the not-admin list", canonical=tool_name)
 
 
